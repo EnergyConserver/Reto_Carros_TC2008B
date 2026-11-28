@@ -1,3 +1,5 @@
+import math
+import numpy as np
 from OpenGL.GL import *
 from Configuracion import (
     MAPA_X,
@@ -60,12 +62,22 @@ def rectangulo_suelo(x1, z1, x2, z2, y, color):
 
 def dibujar_casa(x, z, ancho, largo, rotacion):
     escala = 27.5
+    theta = math.radians(rotacion)
+
+    tx = x + ancho / 2
+    ty = 0
+    tz = z + largo / 2
+
+    matriz = np.array([
+        [escala * math.cos(theta), 0, escala * math.sin(theta), tx],
+        [0, escala, 0, ty],
+        [-escala * math.sin(theta), 0, escala * math.cos(theta), tz],
+        [0, 0, 0, 1]
+    ], dtype=np.float32)
 
     glPushMatrix()
 
-    glTranslatef(x + ancho / 2, 0, z + largo / 2)
-    glRotatef(rotacion, 0, 1, 0)
-    glScalef(escala, escala, escala)
+    glMultMatrixf(np.ascontiguousarray(matriz.T))
 
     glTranslatef(
         -centro_casa[0],

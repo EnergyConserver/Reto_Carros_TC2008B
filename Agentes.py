@@ -26,13 +26,11 @@ class CarroAgente(ap.Agent):
         self.interseccion_reservada = None
         self.entro_interseccion_reservada = False
         self.direccion_reservada = None
+        self.permiso_interseccion = False
 
         self.estado_semaforo = "ROJO" #Cambiar después a que el semaforo inteligente
 
-        self.vehiculos_interseccion = []
-        self.vehiculos_conflictivos = []
         self.salida_libre = True
-        self.puede_entrar_interseccion = True
         self.interseccion_solicitada = None
         
         # Direccion de circulacion
@@ -77,10 +75,16 @@ class CarroAgente(ap.Agent):
             performativa = mensaje["performativa"]
             contenido = mensaje["contenido"]
 
-            print(
-                f"Carro {self.id}: "
-                f"mensaje recibido: {performativa} - {contenido}"
-            )
+            if performativa == "AGREE":
+                self.permiso_interseccion = True
+                self.interseccion_reservada = contenido["interseccion"]
+                self.direccion_reservada = self.direccion
+
+                print(
+                    f"Carro {self.id}: permiso concedido "
+                    f"para la intersección {contenido['interseccion']}"
+                )
+        self.buzon.clear()
 
     def percibir(self):
         self.vehiculo_delante = None
@@ -382,7 +386,7 @@ class CarroAgente(ap.Agent):
                 self.estado = "DETENIDO"
                 return
 
-        # Solicitar permiso para entrar a la intersección.
+        # Comprobar si la intersección concedió el permiso.
         if (
             self.interseccion_cercana is not None
             and self.distancia_interseccion <= self.distancia_parada
@@ -391,13 +395,7 @@ class CarroAgente(ap.Agent):
                 self.interseccion_cercana
             )
 
-            if propietario is None:
-                if self.estado_semaforo == "VERDE":
-                    self.model.reservas_interseccion[self.interseccion_cercana] = self
-                    self.interseccion_reservada = self.interseccion_cercana
-                    self.direccion_reservada = self.direccion
-
-            elif propietario is not self:
+            if propietario is not self or not self.permiso_interseccion:
                 self.velocidad = 0.0
                 self.estado = "ESPERANDO"
                 return
@@ -567,6 +565,8 @@ class InterseccionAgente(ap.Agent):
         receptor.buzon.append(mensaje)
     
     def procesar_buzon(self):
+
+        # 1. Recibir y registrar nuevas solicitudes.
         for mensaje in self.buzon:
             performativa = mensaje["performativa"]
             contenido = mensaje["contenido"]
@@ -586,6 +586,83 @@ class InterseccionAgente(ap.Agent):
                 )
 
         self.buzon.clear()
+
+        # 2. Comprobar si existe una reserva activa.
+        propietario = self.model.reservas_interseccion.get(
+            (self.x, self.z)
+        )
+
+        if propietario is not None:
+            return
+
+        # 3. Atender una solicitud pendiente.
+        for solicitud in self.solicitudes:
+            if solicitud["estado"] != "PENDIENTE":
+                continue
+
+            carro = solicitud["carro"]
+            contenido = solicitud["contenido"]
+            flujo = contenido["flujo"]
+
+            # Comprobar que el flujo tiene luz verde.
+            if self.flujo_actual != flujo or self.fase != "VERDE":
+                continue
+
+            # Comprobar que la salida de la intersección está libre.
+            if not carro.salida_libre:
+                continue
+
+            # 4. Conceder la reserva.
+            self.model.reservas_interseccion[(self.x, self.z)] = carro
+
+            solicitud["estado"] = "AUTORIZADA"
+
+            self.enviar_mensaje(
+                carro,
+                "AGREE",
+                {
+                    "interseccion": (self.x, self.z)
+                }
+            )
+
+            print(
+                f"Intersección ({self.x}, {self.z}): "
+                f"permiso concedido al carro {carro.id}"
+            )
+
+            # Solo conceder un permiso por ciclo.
+            break
+
+    def actualizar_reservas(self):
+        propietario = self.model.reservas_interseccion.get(
+            (self.x, self.z)
+        )
+
+        if propietario is None:
+            return
+
+        dentro_interseccion = (
+            abs(propietario.x - self.x) <= 10
+            and abs(propietario.z - self.z) <= 10
+        )
+
+        if dentro_interseccion:
+            propietario.entro_interseccion_reservada = True
+
+        elif propietario.entro_interseccion_reservada:
+
+            del self.model.reservas_interseccion[(self.x, self.z)]
+
+            propietario.interseccion_reservada = None
+            propietario.entro_interseccion_reservada = False
+            propietario.interseccion_solicitada = None
+            propietario.direccion_reservada = None
+            propietario.permiso_interseccion = False
+
+            print(
+                f"Intersección ({self.x}, {self.z}): "
+                f"reserva liberada por el carro {propietario.id}"
+            )
 
     def actualizar_semaforos(self):
         propietario = self.model.reservas_interseccion.get(
@@ -827,31 +904,8 @@ class ModeloTrafico(ap.Model):
         for carro in self.carros:
             carro.step()
 
-            if carro.interseccion_reservada is not None:
-                ix, iz = carro.interseccion_reservada
-
-                dentro_interseccion = (
-                    abs(carro.x - ix) <= 10
-                    and abs(carro.z - iz) <= 10
-                )
-
-                # Registrar que el vehículo ya entró al cruce.
-                if dentro_interseccion:
-                    carro.entro_interseccion_reservada = True
-
-                # Liberar solamente después de haber entrado y salido.
-                elif carro.entro_interseccion_reservada:
-                    if self.reservas_interseccion.get(
-                        carro.interseccion_reservada
-                    ) is carro:
-                        del self.reservas_interseccion[
-                            carro.interseccion_reservada
-                        ]
-
-                    carro.interseccion_reservada = None
-                    carro.entro_interseccion_reservada = False
-                    carro.interseccion_solicitada = None
-                    carro.direccion_reservada = None
+        for interseccion in self.agentes_interseccion:
+            interseccion.actualizar_reservas()
 
 if __name__ == "__main__":
     modelo = ModeloTrafico()
