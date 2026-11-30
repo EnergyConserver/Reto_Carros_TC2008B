@@ -193,6 +193,11 @@ def main():
         # Renderizado
         dibujar(carros, skybox, camara, modelo)
 
+    print("\n--- METRICAS DE SIMULACION ---")
+
+    print(f"Tiempo simulado: {modelo.tiempo_simulacion:.2f} segundos")
+    print(f"Maximo tiempo de espera: {modelo.maximo_tiempo_espera:.2f} segundos")
+
     pygame.quit()
 
 
