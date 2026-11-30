@@ -302,7 +302,7 @@ def dibujar_flechas():
         centro_z = z + ANCHO_CALLE / 2
 
         # Alternar entre +X y -X
-        direccion = "+X" if i % 2 == 0 else "-X"
+        direccion = "-X" if i % 2 == 0 else "+X"
 
         # Espacios entre calles verticales
         tramos = tramos_entre_calles(

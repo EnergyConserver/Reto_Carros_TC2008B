@@ -1,8 +1,13 @@
 import agentpy as ap
 import random
 import math
-from Configuracion import ANCHO_CALLE, MAPA_X, MAPA_Z, CONFIGURACIONES_CARROS
 
+from Configuracion import (
+    ANCHO_CALLE,
+    MAPA_X,
+    MAPA_Z,
+    CONFIGURACIONES_CARROS
+)
 
 class CarroAgente(ap.Agent):
 
@@ -18,25 +23,31 @@ class CarroAgente(ap.Agent):
         self.distancia_segura = 30.0
         self.distancia_parada = 25.0
 
+        # Percepciones del entorno
         self.vehiculo_delante = None
         self.distancia_delante = float("inf")
         self.interseccion_cercana = None
         self.distancia_interseccion = float("inf")
         self.en_interseccion = False
+
+        self.vehiculos_interseccion = []
+        self.salida_libre = True
+        self.puede_entrar_interseccion = True
+
+        # Control de reservas
         self.interseccion_reservada = None
         self.entro_interseccion_reservada = False
         self.direccion_reservada = None
         self.permiso_interseccion = False
-
-        self.estado_semaforo = "ROJO" #Cambiar después a que el semaforo inteligente
-
-        self.salida_libre = True
         self.interseccion_solicitada = None
-        
+
+        # Estado del semaforo
+        self.estado_semaforo = "ROJO"
+
         # Direccion de circulacion
         self.direccion = "+Z"
 
-        # Orientación continua del vehículo (grados)
+        # Orientacion continua del vehiculo
         self.angulo = 270.0
 
         # Modelo de bicicleta
@@ -52,13 +63,16 @@ class CarroAgente(ap.Agent):
         self.direccion_salida = None
         self.angulo_objetivo = None
         self.sentido_giro = 1
+
         self.interseccion_decidida = None
 
         # Estado del vehiculo
         self.estado = "AVANZANDO"
         self.movimiento = None
         self.movimiento_elegido = False
+        self.bloqueado = False
 
+        # Comunicacion
         self.buzon = []
 
     def enviar_mensaje(self, receptor, performativa, contenido):
@@ -67,7 +81,6 @@ class CarroAgente(ap.Agent):
             "performativa": performativa,
             "contenido": contenido
         }
-    
         receptor.buzon.append(mensaje)
 
     def procesar_buzon(self):
@@ -77,12 +90,14 @@ class CarroAgente(ap.Agent):
 
             if performativa == "AGREE":
                 self.permiso_interseccion = True
-                self.interseccion_reservada = contenido["interseccion"]
+
+                self.interseccion_reservada = (contenido["interseccion"])
                 self.direccion_reservada = self.direccion
 
                 print(
                     f"Carro {self.id}: permiso concedido "
-                    f"para la intersección {contenido['interseccion']}"
+                    f"para la interseccion "
+                    f"{contenido['interseccion']}"
                 )
         self.buzon.clear()
 
@@ -91,7 +106,6 @@ class CarroAgente(ap.Agent):
         self.distancia_delante = float("inf")
 
         self.vehiculos_interseccion = []
-        self.vehiculos_conflictivos = []
         self.salida_libre = True
         self.puede_entrar_interseccion = True
 
@@ -99,6 +113,7 @@ class CarroAgente(ap.Agent):
             if otro is self:
                 continue
 
+            # Detectar vehiculos en calles verticales
             if self.direccion in ("+Z", "-Z"):
                 if abs(self.x - otro.x) <= 2.5:
                     if self.direccion == "+Z":
@@ -109,6 +124,7 @@ class CarroAgente(ap.Agent):
                     if 0 < distancia < self.distancia_delante:
                         self.distancia_delante = distancia
                         self.vehiculo_delante = otro
+            # Detectar vehiculos en calles horizontales
             else:
                 if abs(self.z - otro.z) <= 2.5:
                     if self.direccion == "+X":
@@ -120,27 +136,30 @@ class CarroAgente(ap.Agent):
                         self.distancia_delante = distancia
                         self.vehiculo_delante = otro
 
-    
+            # Detectar vehiculos dentro de la interseccion
             if self.interseccion_cercana is not None:
                 ix, iz = self.interseccion_cercana
 
-                if (abs(otro.x - ix) <= 10 and abs(otro.z - iz) <= 10):
+                if (
+                    abs(otro.x - ix) <= 10
+                    and abs(otro.z - iz) <= 10
+                ):
+
                     self.vehiculos_interseccion.append(otro)
-
-            if (
-                self.interseccion_cercana is not None
-                and otro.interseccion_cercana == self.interseccion_cercana
-                and otro.distancia_interseccion <= 25
-            ):
-                self.vehiculos_conflictivos.append(otro)
-
 
         if self.vehiculos_interseccion:
             self.puede_entrar_interseccion = False
 
-        if (self.movimiento_elegido and self.interseccion_cercana is not None):
-            ix, iz = self.interseccion_cercana
+        # Comprobar que la salida de la interseccion este libre
+        if (
+            self.movimiento_elegido
+            and self.movimiento is not None
+            and self.interseccion_cercana is not None
+            and self.interseccion_decidida
+            == self.interseccion_cercana
+        ):
 
+            ix, iz = self.interseccion_cercana
             direcciones = ["+Z", "+X", "-Z", "-X"]
             indice = direcciones.index(self.direccion)
 
@@ -172,10 +191,7 @@ class CarroAgente(ap.Agent):
                     alineado = abs(otro.x - ix) <= 2.5
                     distancia = iz - otro.z
 
-                if (
-                    alineado
-                    and 0 <= distancia <= 12
-                ):
+                if alineado and 0 <= distancia <= 12:
                     self.salida_libre = False
                     break
 
@@ -189,40 +205,64 @@ class CarroAgente(ap.Agent):
         if not self.movimiento_elegido:
             return
 
-        if self.interseccion_solicitada == self.interseccion_cercana:
+        if self.movimiento is None:
             return
 
-        # Buscar el agente que representa la intersección.
+        # No solicitar otro permiso si ya existe una reserva
+        if self.permiso_interseccion:
+            return
+        if self.interseccion_reservada is not None:
+            return
+
+        # Evitar solicitudes duplicadas
+        if (
+            self.interseccion_solicitada
+            == self.interseccion_cercana
+        ):
+            return
+
         for interseccion in self.model.agentes_interseccion:
-            if (interseccion.x, interseccion.z) == self.interseccion_cercana:
-                flujo = ("VERTICAL" if self.direccion in ("+Z", "-Z") else "HORIZONTAL")
-                
+            if (
+                interseccion.x,
+                interseccion.z
+            ) == self.interseccion_cercana:
+                flujo = (
+                    "VERTICAL"
+                    if self.direccion in ("+Z", "-Z")
+                    else "HORIZONTAL"
+                )
                 contenido = {
                     "direccion": self.direccion,
                     "movimiento": self.movimiento,
                     "flujo": flujo
                 }
 
-                self.enviar_mensaje(interseccion, "REQUEST", contenido)
+                self.enviar_mensaje(
+                    interseccion,
+                    "REQUEST",
+                    contenido
+                )
 
-                # Registrar que ya se envió la solicitud.
-                self.interseccion_solicitada = self.interseccion_cercana
+                self.interseccion_solicitada = (
+                    self.interseccion_cercana
+                )
+
                 break
 
     def detectar_interseccion(self):
+
         self.interseccion_cercana = None
         self.distancia_interseccion = float("inf")
         self.en_interseccion = False
 
         for ix, iz in self.model.intersecciones:
-
-            # Comprobar si la intersección está en la misma calle.
             if self.direccion in ("+Z", "-Z"):
                 if abs(self.x - ix) > 10:
                     continue
 
                 distancia = (
-                    iz - self.z if self.direccion == "+Z"
+                    iz - self.z
+                    if self.direccion == "+Z"
                     else self.z - iz
                 )
 
@@ -231,30 +271,43 @@ class CarroAgente(ap.Agent):
                     continue
 
                 distancia = (
-                    ix - self.x if self.direccion == "+X"
+                    ix - self.x
+                    if self.direccion == "+X"
                     else self.x - ix
                 )
 
-            # Solo considerar intersecciones que estén adelante.
-            if distancia >= 0 and distancia < self.distancia_interseccion:
+            # Seleccionar la interseccion mas cercana
+            if (
+                distancia >= 0
+                and distancia < self.distancia_interseccion
+            ):
                 self.distancia_interseccion = distancia
                 self.interseccion_cercana = (ix, iz)
 
-        # La intersección ocupa 20 unidades por cada lado.
-        self.en_interseccion = self.distancia_interseccion <= 10
+        self.en_interseccion = (
+            self.distancia_interseccion <= 10
+        )
 
     def sentido_permitido(self, direccion, ix, iz):
-        # Calles verticales: el sentido depende de X.
+
+        # Calles verticales
         if direccion in ("+Z", "-Z"):
             indice = self.model.centros_x.index(ix)
 
-            sentido = "+Z" if indice % 2 == 0 else "-Z"
+            sentido = (
+                "+Z"
+                if indice % 2 == 0
+                else "-Z"
+            )
 
-        # Calles horizontales: el sentido depende de Z.
+        # Calles horizontales
         else:
             indice = self.model.centros_z.index(iz)
-
-            sentido = "-X" if indice % 2 == 0 else "+X"
+            sentido = (
+                "-X"
+                if indice % 2 == 0
+                else "+X"
+            )
 
         return direccion == sentido
 
@@ -274,21 +327,37 @@ class CarroAgente(ap.Agent):
 
         for movimiento, direccion_salida in candidatos.items():
 
-            # Evitar salir de los límites de las calles.
-            if direccion_salida == "+Z" and iz >= max(self.model.centros_z):
+            # Evitar salir de los limites de las calles
+            if (
+                direccion_salida == "+Z"
+                and iz >= max(self.model.centros_z)
+            ):
                 continue
 
-            if direccion_salida == "-Z" and iz <= min(self.model.centros_z):
+            if (
+                direccion_salida == "-Z"
+                and iz <= min(self.model.centros_z)
+            ):
                 continue
 
-            if direccion_salida == "+X" and ix >= max(self.model.centros_x):
+            if (
+                direccion_salida == "+X"
+                and ix >= max(self.model.centros_x)
+            ):
                 continue
 
-            if direccion_salida == "-X" and ix <= min(self.model.centros_x):
+            if (
+                direccion_salida == "-X"
+                and ix <= min(self.model.centros_x)
+            ):
                 continue
 
-            # Comprobar el sentido de circulación de la calle de salida.
-            if not self.sentido_permitido(direccion_salida, ix, iz):
+            # Respetar el sentido de circulacion
+            if not self.sentido_permitido(
+                direccion_salida,
+                ix,
+                iz
+            ):
                 continue
 
             movimientos_validos.append(movimiento)
@@ -315,11 +384,12 @@ class CarroAgente(ap.Agent):
 
     def iniciar_giro(self):
         direcciones = ["+Z", "+X", "-Z", "-X"]
+        indice = direcciones.index(self.direccion)
 
         candidatos = {
             "RECTO": self.direccion,
-            "DERECHA": direcciones[(direcciones.index(self.direccion) + 1) % 4],
-            "IZQUIERDA": direcciones[(direcciones.index(self.direccion) - 1) % 4]
+            "DERECHA": direcciones[(indice + 1) % 4],
+            "IZQUIERDA": direcciones[(indice - 1) % 4]
         }
 
         self.direccion_salida = candidatos[self.movimiento]
@@ -333,52 +403,79 @@ class CarroAgente(ap.Agent):
 
         angulo_final = orientaciones[self.direccion_salida]
 
-        diferencia = (angulo_final - self.angulo + 180) % 360 - 180
+        diferencia = (
+            angulo_final - self.angulo + 180
+        ) % 360 - 180
 
-        # Determinar hacia qué lado debe girar.
-        self.sentido_giro = 1 if diferencia > 0 else -1
+        self.sentido_giro = (
+            1 if diferencia > 0 else -1
+        )
 
         self.angulo_objetivo = angulo_final
         self.angulo_girado = 0.0
 
-        # Calcular el ángulo de dirección usando el radio de giro.
+        # Calcular el angulo de direccion de las ruedas
         delta = math.atan(
-            self.longitud_entre_ejes / self.radio_giro_bicicleta
+            self.longitud_entre_ejes
+            / self.radio_giro_bicicleta
         )
 
-        self.angulo_direccion = math.degrees(delta) * self.sentido_giro
+        self.angulo_direccion = (
+            math.degrees(delta) * self.sentido_giro
+        )
 
         self.girando_bicicleta = True
         self.giro_completado = False
 
     def decidir(self):
+        # Continuar un giro que ya fue iniciado
         if self.girando_bicicleta:
             self.velocidad = self.velocidad_maxima
             self.estado = "GIRANDO"
             return
 
+        # Consultar el semaforo de la interseccion cercana
         if self.interseccion_cercana is not None:
             for interseccion in self.model.agentes_interseccion:
-                if (interseccion.x, interseccion.z) == self.interseccion_cercana:
-                    if self.direccion in ("+Z", "-Z"):
-                        self.estado_semaforo = interseccion.estado_vertical
-                    else:
-                        self.estado_semaforo = interseccion.estado_horizontal
-                    break 
+                if (
+                    interseccion.x,
+                    interseccion.z
+                ) == self.interseccion_cercana:
 
-        # Detectar si estamos frente a una nueva intersección.
+                    if self.direccion in ("+Z", "-Z"):
+
+                        self.estado_semaforo = (
+                            interseccion.estado_vertical
+                        )
+
+                    else:
+
+                        self.estado_semaforo = (
+                            interseccion.estado_horizontal
+                        )
+
+                    break
+
+        # Detectar una nueva interseccion
         if (
             self.interseccion_cercana is not None
-            and self.interseccion_cercana != self.interseccion_decidida
+            and self.interseccion_cercana
+            != self.interseccion_decidida
         ):
-            self.interseccion_decidida = self.interseccion_cercana
+
+            self.interseccion_decidida = (
+                self.interseccion_cercana
+            )
+
             self.movimiento = None
             self.movimiento_elegido = False
             self.giro_completado = False
 
+        # Elegir movimiento al aproximarse al cruce
         if (
             self.interseccion_cercana is not None
-            and self.distancia_interseccion <= 25
+            and self.distancia_interseccion
+            <= self.distancia_parada
             and not self.movimiento_elegido
         ):
             if not self.elegir_movimiento():
@@ -386,61 +483,75 @@ class CarroAgente(ap.Agent):
                 self.estado = "DETENIDO"
                 return
 
-        # Comprobar si la intersección concedió el permiso.
+            # Actualizar percepcion con el movimiento elegido
+            self.percibir()
+
+        # Comprobar el permiso de la interseccion
         if (
             self.interseccion_cercana is not None
-            and self.distancia_interseccion <= self.distancia_parada
+            and self.distancia_interseccion
+            <= self.distancia_parada
         ):
             propietario = self.model.reservas_interseccion.get(
                 self.interseccion_cercana
             )
 
-            if propietario is not self or not self.permiso_interseccion:
+            if (
+                propietario is not self
+                or not self.permiso_interseccion
+            ):
+
                 self.velocidad = 0.0
                 self.estado = "ESPERANDO"
                 return
 
-        # Comprobar el estado del semáforo.
+        # Respetar el semaforo antes de entrar
         if (
             self.interseccion_cercana is not None
-            and self.distancia_interseccion <= self.distancia_parada
+            and self.distancia_interseccion
+            <= self.distancia_parada
             and not self.en_interseccion
-            and self.estado_semaforo == "ROJO"
+            and self.estado_semaforo in ("ROJO", "AMARILLO")
         ):
             self.velocidad = 0.0
             self.estado = "ESPERANDO"
             return
 
-        # No continuar si no existen movimientos válidos.
+        # Comprobar que existe un movimiento valido
         if self.movimiento_elegido and self.movimiento is None:
             self.velocidad = 0.0
             self.estado = "DETENIDO"
             return
 
-        # Iniciar el giro al llegar a la intersección.
+        # Iniciar el giro
         if (
             self.movimiento_elegido
             and self.movimiento in ("DERECHA", "IZQUIERDA")
             and self.distancia_interseccion <= 10
             and not self.giro_completado
+            and self.permiso_interseccion
         ):
             self.iniciar_giro()
             self.velocidad = self.velocidad_maxima
             self.estado = "GIRANDO"
             return
 
-        # Comportamiento normal: mantener distancia con otros vehículos.
+        # Mantener distancia segura con otros vehiculos
         if self.distancia_delante <= self.distancia_segura:
             self.velocidad = 0.0
             self.estado = "DETENIDO"
 
         elif self.distancia_delante < self.distancia_sensor:
             proporcion = (
-                (self.distancia_delante - self.distancia_segura)
-                / (self.distancia_sensor - self.distancia_segura)
+                self.distancia_delante - self.distancia_segura
+            ) / (
+                self.distancia_sensor - self.distancia_segura
             )
 
-            self.velocidad = self.velocidad_maxima * proporcion
+            self.velocidad = (
+                self.velocidad_maxima * proporcion
+            )
+
             self.estado = "REDUCIENDO"
 
         else:
@@ -448,35 +559,56 @@ class CarroAgente(ap.Agent):
             self.estado = "AVANZANDO"
 
     def step(self):
+        # Movimiento durante un giro
         if self.girando_bicicleta:
             delta = math.radians(self.angulo_direccion)
 
-            # Curvatura con el sentido del giro.
-            curvatura = math.tan(delta) / self.longitud_entre_ejes
+            curvatura = (
+                math.tan(delta)
+                / self.longitud_entre_ejes
+            )
 
-            # Incremento angular de este paso.
-            incremento = self.velocidad * abs(curvatura)
+            incremento = (
+                self.velocidad * abs(curvatura)
+            )
 
-            # Evitar sobrepasar los 90 grados.
-            restante = math.radians(90) - self.angulo_girado
+            restante = (
+                math.radians(90)
+                - self.angulo_girado
+            )
+
             incremento = min(incremento, restante)
 
-            # Aplicar el sentido correcto.
-            incremento_firmado = incremento * self.sentido_giro
-            curvatura_firmada = abs(curvatura) * self.sentido_giro
+            incremento_firmado = (
+                incremento * self.sentido_giro
+            )
+
+            curvatura_firmada = (
+                abs(curvatura) * self.sentido_giro
+            )
 
             theta_inicial = math.radians(self.angulo)
-            theta_final = theta_inicial + incremento_firmado
 
+            theta_final = (
+                theta_inicial + incremento_firmado
+            )
+            # Integracion de la trayectoria circular
             nueva_x = self.x + (
-                math.sin(theta_final) - math.sin(theta_inicial)
+                math.sin(theta_final)
+                - math.sin(theta_inicial)
             ) / curvatura_firmada
 
             nueva_z = self.z + (
-                math.cos(theta_final) - math.cos(theta_inicial)
+                math.cos(theta_final)
+                - math.cos(theta_inicial)
             ) / curvatura_firmada
 
-            if not (0 <= nueva_x <= MAPA_X and 0 <= nueva_z <= MAPA_Z):
+            # Comprobar los limites del mapa
+            if not (
+                0 <= nueva_x <= MAPA_X
+                and 0 <= nueva_z <= MAPA_Z
+            ):
+
                 self.bloqueado = True
                 self.girando_bicicleta = False
                 self.velocidad = 0.0
@@ -486,15 +618,18 @@ class CarroAgente(ap.Agent):
             self.x = nueva_x
             self.z = nueva_z
 
-            # Actualizar orientación.
+            # Actualizar orientacion
             self.angulo = math.degrees(theta_final) % 360
             self.angulo_girado += incremento
 
-            # Terminar el giro.
-            if self.angulo_girado >= math.radians(90) - 0.0001:
+            # Terminar el giro de 90 grados
+            if (
+                self.angulo_girado
+                >= math.radians(90) - 0.0001
+            ):
+
                 self.angulo = self.angulo_objetivo
                 self.direccion = self.direccion_salida
-
                 self.angulo_direccion = 0.0
                 self.girando_bicicleta = False
                 self.giro_completado = True
@@ -503,6 +638,7 @@ class CarroAgente(ap.Agent):
 
             return
 
+        # Movimiento rectilineo
         nueva_x = self.x
         nueva_z = self.z
 
@@ -515,7 +651,12 @@ class CarroAgente(ap.Agent):
         elif self.direccion == "-X":
             nueva_x -= self.velocidad
 
-        if not (0 <= nueva_x <= MAPA_X and 0 <= nueva_z <= MAPA_Z):
+        # Validar los limites de la ciudad
+        if not (
+            0 <= nueva_x <= MAPA_X
+            and 0 <= nueva_z <= MAPA_Z
+        ):
+
             self.bloqueado = True
             self.velocidad = 0.0
             self.estado = "DETENIDO"
@@ -526,33 +667,46 @@ class CarroAgente(ap.Agent):
 
 class InterseccionAgente(ap.Agent):
     def setup(self):
-        # Ubicación de la intersección
+
+        # Ubicacion de la interseccion
         self.x = 0.0
         self.z = 0.0
 
+        # Estados de los semaforos
         self.estado_vertical = "ROJO"
         self.estado_horizontal = "ROJO"
         self.fase = "ROJO"
         self.flujo_actual = None
         self.flujo_siguiente = None
+
+        # Control de tiempos
         self.tiempo_fase = 0.0
         self.duracion_amarillo = 1.5
 
-        # Comunicación
-        self.buzon = []
+        self.tiempo_verde = 0.0
+        self.duracion_verde_minima = 2.0
 
-        # Solicitudes recibidas
+        # NUEVO: pesos para calcular prioridades
+        self.peso_vehiculos = 2.0
+        self.peso_espera = 1.0
+
+        # NUEVO: memoria del ultimo flujo atendido
+        self.ultimo_flujo_atendido = None
+
+        # Comunicacion
+        self.buzon = []
         self.solicitudes = []
 
-        # Coordinación (se implementará después)
+        # Informacion del flujo vertical
         self.flujo_vertical = {
             "vehiculos": [],
-            "tiempo_espera": 0
+            "tiempo_espera": 0.0
         }
 
+        # Informacion del flujo horizontal
         self.flujo_horizontal = {
             "vehiculos": [],
-            "tiempo_espera": 0
+            "tiempo_espera": 0.0
         }
 
     def enviar_mensaje(self, receptor, performativa, contenido):
@@ -563,10 +717,10 @@ class InterseccionAgente(ap.Agent):
         }
 
         receptor.buzon.append(mensaje)
-    
+
     def procesar_buzon(self):
 
-        # 1. Recibir y registrar nuevas solicitudes.
+        # Recibir solicitudes nuevas
         for mensaje in self.buzon:
             performativa = mensaje["performativa"]
             contenido = mensaje["contenido"]
@@ -580,14 +734,26 @@ class InterseccionAgente(ap.Agent):
                 })
 
                 print(
-                    f"Intersección ({self.x}, {self.z}): "
-                    f"solicitud recibida de {remitente.id} "
-                    f"para flujo {contenido['flujo']}"
+                    f"Interseccion ({self.x}, {self.z}): "
+                    f"solicitud recibida del carro "
+                    f"{remitente.id} para flujo "
+                    f"{contenido['flujo']}"
                 )
 
         self.buzon.clear()
 
-        # 2. Comprobar si existe una reserva activa.
+        # Conservar solicitudes pendientes validas
+        self.solicitudes = [
+            solicitud
+            for solicitud in self.solicitudes
+            if (
+                solicitud["estado"] == "PENDIENTE"
+                and solicitud["carro"].interseccion_cercana
+                == (self.x, self.z)
+            )
+        ]
+
+        # Comprobar si existe una reserva activa
         propietario = self.model.reservas_interseccion.get(
             (self.x, self.z)
         )
@@ -595,43 +761,76 @@ class InterseccionAgente(ap.Agent):
         if propietario is not None:
             return
 
-        # 3. Atender una solicitud pendiente.
+        # No conceder permisos durante el amarillo o rojo
+        if self.fase != "VERDE":
+            return
+
+        # Obtener solicitudes del flujo activo
+        solicitudes_validas = []
+
         for solicitud in self.solicitudes:
-            if solicitud["estado"] != "PENDIENTE":
-                continue
 
             carro = solicitud["carro"]
             contenido = solicitud["contenido"]
-            flujo = contenido["flujo"]
 
-            # Comprobar que el flujo tiene luz verde.
-            if self.flujo_actual != flujo or self.fase != "VERDE":
+            if contenido["flujo"] != self.flujo_actual:
                 continue
 
-            # Comprobar que la salida de la intersección está libre.
+            if carro.interseccion_reservada is not None:
+                continue
+
+            if carro.permiso_interseccion:
+                continue
+
             if not carro.salida_libre:
                 continue
 
-            # 4. Conceder la reserva.
-            self.model.reservas_interseccion[(self.x, self.z)] = carro
+            if carro.distancia_delante <= carro.distancia_segura:
+                continue
 
-            solicitud["estado"] = "AUTORIZADA"
+            solicitudes_validas.append(solicitud)
 
-            self.enviar_mensaje(
-                carro,
-                "AGREE",
-                {
-                    "interseccion": (self.x, self.z)
-                }
-            )
+        # Si no hay solicitudes validas, esperar
+        if not solicitudes_validas:
+            return
 
-            print(
-                f"Intersección ({self.x}, {self.z}): "
-                f"permiso concedido al carro {carro.id}"
-            )
+        # Priorizar al vehiculo mas cercano a la interseccion
+        solicitud_elegida = min(
+            solicitudes_validas,
+            key=lambda solicitud:
+                solicitud["carro"].distancia_interseccion
+        )
 
-            # Solo conceder un permiso por ciclo.
-            break
+        carro = solicitud_elegida["carro"]
+        flujo = solicitud_elegida["contenido"]["flujo"]
+
+        # Conceder la reserva
+        self.model.reservas_interseccion[
+            (self.x, self.z)
+        ] = carro
+
+        solicitud_elegida["estado"] = "AUTORIZADA"
+        self.ultimo_flujo_atendido = flujo
+
+        if flujo == "VERTICAL":
+            self.flujo_vertical["tiempo_espera"] = 0.0
+        else:
+            self.flujo_horizontal["tiempo_espera"] = 0.0
+
+        # Enviar permiso al agente vehicular
+        self.enviar_mensaje(
+            carro,
+            "AGREE",
+            {
+                "interseccion": (self.x, self.z)
+            }
+        )
+
+        print(
+            f"Interseccion ({self.x}, {self.z}): "
+            f"permiso concedido al carro {carro.id} "
+            f"del flujo {flujo}"
+        )
 
     def actualizar_reservas(self):
         propietario = self.model.reservas_interseccion.get(
@@ -646,12 +845,16 @@ class InterseccionAgente(ap.Agent):
             and abs(propietario.z - self.z) <= 10
         )
 
+        # Registrar que el carro ya entro
         if dentro_interseccion:
             propietario.entro_interseccion_reservada = True
 
+        # Liberar cuando el carro haya salido
         elif propietario.entro_interseccion_reservada:
 
-            del self.model.reservas_interseccion[(self.x, self.z)]
+            del self.model.reservas_interseccion[
+                (self.x, self.z)
+            ]
 
             propietario.interseccion_reservada = None
             propietario.entro_interseccion_reservada = False
@@ -660,16 +863,70 @@ class InterseccionAgente(ap.Agent):
             propietario.permiso_interseccion = False
 
             print(
-                f"Intersección ({self.x}, {self.z}): "
-                f"reserva liberada por el carro {propietario.id}"
+                f"Interseccion ({self.x}, {self.z}): "
+                f"reserva liberada por el carro "
+                f"{propietario.id}"
             )
+
+    def calcular_prioridad(self, datos_flujo):
+        cantidad = len(datos_flujo["vehiculos"])
+        espera = datos_flujo["tiempo_espera"]
+
+        # Formula de prioridad:
+        # P = 2N + T
+
+        prioridad = (
+            self.peso_vehiculos * cantidad
+            + self.peso_espera * espera
+        )
+        return prioridad
+
+    def seleccionar_flujo(self):
+        cantidad_vertical = len(
+            self.flujo_vertical["vehiculos"]
+        )
+
+        cantidad_horizontal = len(
+            self.flujo_horizontal["vehiculos"]
+        )
+
+        if cantidad_vertical == 0 and cantidad_horizontal == 0:
+            return None
+        if cantidad_horizontal == 0:
+            return "VERTICAL"
+        if cantidad_vertical == 0:
+            return "HORIZONTAL"
+
+        prioridad_vertical = self.calcular_prioridad(
+            self.flujo_vertical
+        )
+
+        prioridad_horizontal = self.calcular_prioridad(
+            self.flujo_horizontal
+        )
+
+        if prioridad_vertical > prioridad_horizontal:
+            return "VERTICAL"
+        elif prioridad_horizontal > prioridad_vertical:
+            return "HORIZONTAL"
+
+        if self.ultimo_flujo_atendido == "VERTICAL":
+            return "HORIZONTAL"
+        elif self.ultimo_flujo_atendido == "HORIZONTAL":
+            return "VERTICAL"
+
+        return self.flujo_actual or "VERTICAL"
 
     def actualizar_semaforos(self):
         propietario = self.model.reservas_interseccion.get(
             (self.x, self.z)
         )
 
-        # Mantener el verde para quien ya tiene la reserva.
+        # Acumular tiempo de luz verde
+        if self.fase == "VERDE":
+            self.tiempo_verde += self.model.dt_simulacion
+
+        # 1. Mantener el verde mientras exista una reserva
         if propietario is not None:
             if propietario.direccion_reservada in ("+Z", "-Z"):
                 self.flujo_actual = "VERTICAL"
@@ -678,64 +935,85 @@ class InterseccionAgente(ap.Agent):
 
             self.fase = "VERDE"
             self.tiempo_fase = 0.0
-        else:
-            demanda_vertical = False
-            demanda_horizontal = False
 
-            for carro in self.model.carros:
-                if carro.interseccion_cercana != (self.x, self.z):
-                    continue
-
-                if not (0 <= carro.distancia_interseccion <= 45):
-                    continue
-
-                if carro.direccion in ("+Z", "-Z"):
-                    demanda_vertical = True
-
-                elif carro.direccion in ("+X", "-X"):
-                    demanda_horizontal = True
-
-            # Determinar qué flujo necesita el paso.
-            if demanda_vertical:
-                flujo_deseado = "VERTICAL"
-
-            elif demanda_horizontal:
-                flujo_deseado = "HORIZONTAL"
-
-            else:
-                flujo_deseado = None
-
-            # No hay vehículos esperando.
-            if flujo_deseado is None:
-                self.fase = "ROJO"
-                self.flujo_actual = None
+        # 2. Completar la transicion amarilla
+        elif self.fase == "AMARILLO":
+            self.tiempo_fase += self.model.dt_simulacion
+            if self.tiempo_fase >= self.duracion_amarillo:
+                
+                # Reevaluar la demanda al terminar el amarillo
+                self.flujo_actual = self.seleccionar_flujo()
                 self.flujo_siguiente = None
-                self.tiempo_fase = 0.0
+                if self.flujo_actual is None:
+                    self.fase = "ROJO"
+                else:
+                    self.fase = "VERDE"
 
-            # Todavía no hay un flujo activo.
+                self.tiempo_fase = 0.0
+                self.tiempo_verde = 0.0
+
+        # 3. Deliberar sobre el flujo que debe recibir el paso
+        else:
+            flujo_deseado = self.seleccionar_flujo()
+
+            # No hay demanda vehicular
+            if flujo_deseado is None:
+                if self.flujo_actual is not None:
+                    self.flujo_siguiente = None
+                    self.fase = "AMARILLO"
+                    self.tiempo_fase = 0.0
+
+                else:
+                    self.fase = "ROJO"
+                    self.tiempo_fase = 0.0
+                    self.tiempo_verde = 0.0
+
+            # No existe un flujo activo
             elif self.flujo_actual is None:
                 self.flujo_actual = flujo_deseado
                 self.fase = "VERDE"
+                self.tiempo_fase = 0.0
+                self.tiempo_verde = 0.0
 
-            # Si está en amarillo, esperar a que termine.
-            elif self.fase == "AMARILLO":
+            # Cambiar el flujo si otro tiene mayor prioridad
+            elif flujo_deseado != self.flujo_actual:
+                datos_actuales = (
+                    self.flujo_vertical
+                    if self.flujo_actual == "VERTICAL"
+                    else self.flujo_horizontal
+                )
 
-                self.tiempo_fase += self.model.dt_simulacion
+                # Respetar el tiempo minimo de verde
+                if (
+                    self.tiempo_verde
+                    >= self.duracion_verde_minima
+                    or not datos_actuales["vehiculos"]
+                ):
 
-                if self.tiempo_fase >= self.duracion_amarillo:
-                    self.flujo_actual = self.flujo_siguiente
-                    self.flujo_siguiente = None
-                    self.fase = "VERDE"
+                    prioridad_vertical = self.calcular_prioridad(
+                        self.flujo_vertical
+                    )
+
+                    prioridad_horizontal = self.calcular_prioridad(
+                        self.flujo_horizontal
+                    )
+
+                    print(
+                        f"Interseccion ({self.x}, {self.z}) | "
+                        f"Prioridad vertical: "
+                        f"{prioridad_vertical:.2f} | "
+                        f"Prioridad horizontal: "
+                        f"{prioridad_horizontal:.2f} | "
+                        f"Nuevo flujo: {flujo_deseado}"
+                    )
+
+                    self.flujo_siguiente = flujo_deseado
+
+                    self.fase = "AMARILLO"
+
                     self.tiempo_fase = 0.0
 
-            # Si cambia la demanda, iniciar amarillo.
-            elif flujo_deseado != self.flujo_actual:
-
-                self.flujo_siguiente = flujo_deseado
-                self.fase = "AMARILLO"
-                self.tiempo_fase = 0.0
-
-        # Aplicar los estados visuales.
+        # 4. Actualizar los semaforos visuales
         self.estado_vertical = "ROJO"
         self.estado_horizontal = "ROJO"
 
@@ -748,25 +1026,44 @@ class InterseccionAgente(ap.Agent):
                 self.estado_horizontal = self.fase
 
     def actualizar_demanda(self):
-        estados_espera = ("DETENIDO", "REDUCIENDO", "ESPERANDO")
+        estados_espera = (
+            "DETENIDO",
+            "REDUCIENDO",
+            "ESPERANDO"
+        )
 
         vehiculos_fila = []
 
-        # Buscar los vehículos que encabezan una fila.
+        propietario = self.model.reservas_interseccion.get(
+            (self.x, self.z)
+        )
+
+        # Detectar vehiculos que se aproximan al cruce
         for carro in self.model.carros:
+
+            # No contar vehiculos que ya tienen permiso
+            if carro is propietario:
+                continue
+            if carro.permiso_interseccion:
+                continue
+
             if (
                 carro.interseccion_cercana == (self.x, self.z)
-                and carro.distancia_interseccion <= carro.distancia_parada
-                and carro.estado in estados_espera
+                and 0 <= carro.distancia_interseccion <= 45
             ):
                 vehiculos_fila.append(carro)
 
+        # Detectar vehiculos adicionales que forman una fila
         cambio = True
 
         while cambio:
             cambio = False
 
             for carro in self.model.carros:
+                if carro is propietario:
+                    continue
+                if carro.permiso_interseccion:
+                    continue
                 if carro in vehiculos_fila:
                     continue
 
@@ -778,58 +1075,66 @@ class InterseccionAgente(ap.Agent):
                     vehiculos_fila.append(carro)
                     cambio = True
 
-        # Separar los vehículos por flujo.
+        # Clasificar los vehiculos por flujo
         self.flujo_vertical["vehiculos"] = [
-            carro for carro in vehiculos_fila
+            carro
+            for carro in vehiculos_fila
             if carro.direccion in ("+Z", "-Z")
         ]
 
         self.flujo_horizontal["vehiculos"] = [
-            carro for carro in vehiculos_fila
+            carro
+            for carro in vehiculos_fila
             if carro.direccion in ("+X", "-X")
         ]
 
-        # Actualizar tiempo de espera de cada flujo.
+        # Acumular tiempo de demanda sin atender
         if self.flujo_vertical["vehiculos"]:
-            self.flujo_vertical["tiempo_espera"] += self.model.dt_simulacion
-        else:
-            self.flujo_vertical["tiempo_espera"] = 0
-
-        if self.flujo_horizontal["vehiculos"]:
-            self.flujo_horizontal["tiempo_espera"] += self.model.dt_simulacion
-        else:
-            self.flujo_horizontal["tiempo_espera"] = 0
-
-        vertical = len(self.flujo_vertical["vehiculos"])
-        horizontal = len(self.flujo_horizontal["vehiculos"])
-
-        if vertical > 0 or horizontal > 0:
-            print(
-                f"Intersección ({self.x}, {self.z}) | "
-                f"Vertical: {vertical} | "
-                f"Horizontal: {horizontal}"
+            self.flujo_vertical["tiempo_espera"] += (
+                self.model.dt_simulacion
             )
+
+        else:
+            self.flujo_vertical["tiempo_espera"] = 0.0
+        if self.flujo_horizontal["vehiculos"]:
+            self.flujo_horizontal["tiempo_espera"] += (
+                self.model.dt_simulacion
+            )
+        else:
+            self.flujo_horizontal["tiempo_espera"] = 0.0
 
 class ModeloTrafico(ap.Model):
 
     def setup(self):
+        # Duracion de cada paso de simulacion
         self.dt_simulacion = 1 / 30
 
-        self.centros_x = [x + ANCHO_CALLE / 2 for x in [20, 145, 270, 380]]
-        self.centros_z = [z + ANCHO_CALLE / 2 for z in [20, 145, 270, 380]]
+        # Centros de las calles
+        self.centros_x = [
+            x + ANCHO_CALLE / 2
+            for x in [20, 145, 270, 380]
+        ]
 
+        self.centros_z = [
+            z + ANCHO_CALLE / 2
+            for z in [20, 145, 270, 380]
+        ]
+
+        # Crear las intersecciones de la ciudad
         self.intersecciones = [
             (x, z)
             for x in self.centros_x
             for z in self.centros_z
         ]
 
+        # Crear agentes de interseccion
         self.agentes_interseccion = ap.AgentList(
             self,
             len(self.intersecciones),
             InterseccionAgente
         )
 
+        # Asignar posiciones a las intersecciones
         for agente, (x, z) in zip(
             self.agentes_interseccion,
             self.intersecciones
@@ -839,12 +1144,18 @@ class ModeloTrafico(ap.Model):
 
         for interseccion in self.agentes_interseccion:
             print(
-                f"Intersección {interseccion.id}: "
+                f"Interseccion {interseccion.id}: "
                 f"({interseccion.x}, {interseccion.z})"
             )
-        
-        self.carros = ap.AgentList(self, len(CONFIGURACIONES_CARROS), CarroAgente)
 
+        # Crear agentes vehiculares
+        self.carros = ap.AgentList(
+            self,
+            len(CONFIGURACIONES_CARROS),
+            CarroAgente
+        )
+
+        # Relacion entre orientaciones y direcciones
         direcciones = {
             0.0: "+X",
             90.0: "-Z",
@@ -852,6 +1163,7 @@ class ModeloTrafico(ap.Model):
             270.0: "+Z"
         }
 
+        # Asignar configuraciones iniciales
         for carro, (x, z, orientacion, color) in zip(
             self.carros,
             CONFIGURACIONES_CARROS
@@ -861,49 +1173,66 @@ class ModeloTrafico(ap.Model):
             carro.direccion = direcciones[orientacion]
             carro.angulo = orientacion
 
+        # Diccionario global de reservas
         self.reservas_interseccion = {}
 
     def obtener_sentido_calle(self, x, z):
-        if x in [30, 155, 280, 390]:
-            indice = [30, 155, 280, 390].index(x)
-            return "+Z" if indice % 2 == 0 else "-Z"
-        if z in [30, 155, 280, 390]:
-            indice = [30, 155, 280, 390].index(z)
-            return "+X" if indice % 2 == 0 else "-X"
+        if x in self.centros_x:
+            indice = self.centros_x.index(x)
+            return (
+                "+Z"
+                if indice % 2 == 0
+                else "-Z"
+            )
+
+        if z in self.centros_z:
+            indice = self.centros_z.index(z)
+            return (
+                "-X"
+                if indice % 2 == 0
+                else "+X"
+            )
+
         return None
 
     def step(self):
-        # 1. Detectar intersecciones y percibir el entorno.
+        # 1. Detectar intersecciones
         for carro in self.carros:
             carro.detectar_interseccion()
+
+        # 2. Percibir el entorno
+        for carro in self.carros:
             carro.percibir()
 
-        for interseccion in self.agentes_interseccion:
-            interseccion.actualizar_semaforos()
-
-        # 2. Decidir el movimiento de cada carro.
-        for carro in self.carros:
-            carro.decidir()
-
+        # 3. Actualizar demanda y tiempos de espera
         for interseccion in self.agentes_interseccion:
             interseccion.actualizar_demanda()
 
-        # 3. Enviar solicitudes.
+        # 4. Calcular prioridades y actualizar semaforos
+        for interseccion in self.agentes_interseccion:
+            interseccion.actualizar_semaforos()
+
+        # 5. Tomar decisiones de los vehiculos
+        for carro in self.carros:
+            carro.decidir()
+
+        # 6. Enviar solicitudes de paso
         for carro in self.carros:
             carro.solicitar_paso()
 
-        # 4. Procesar mensajes de las intersecciones.
+        # 7. Procesar solicitudes en las intersecciones
         for interseccion in self.agentes_interseccion:
             interseccion.procesar_buzon()
 
-        # 5. Procesar mensajes de los carros.
+        # 8. Recibir permisos de paso
         for carro in self.carros:
             carro.procesar_buzon()
 
-        # 6. Actualizar movimiento de los carros.
+        # 9. Actualizar movimiento de los vehiculos
         for carro in self.carros:
             carro.step()
 
+        # 10. Liberar reservas de las intersecciones
         for interseccion in self.agentes_interseccion:
             interseccion.actualizar_reservas()
 
