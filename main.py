@@ -168,25 +168,12 @@ def main():
         if not pausado:
             acumulador += dt
             while acumulador >= INTERVALO_SIMULACION:
-                posiciones_anteriores = [
-                    (agente.x, agente.z)
-                    for agente in modelo.carros
-                ]
-
+                # 1. Avanza la simulación lógica
                 modelo.sim_step()
 
-                for agente, vehiculo, posicion_anterior in zip(modelo.carros, carros, posiciones_anteriores):
-                    dx = agente.x - posicion_anterior[0]
-                    dz = agente.z - posicion_anterior[1]
-
-                    distancia = math.hypot(dx, dz)
-
-                    vehiculo.actualizar_ruedas(distancia)
-
-                    vehiculo.Position = [agente.x, 3.1, agente.z]
-
-                    vehiculo.Body_Ry = agente.angulo
-                    vehiculo.angulo_direccion = agente.angulo_direccion
+                # 2. Cada vehículo 3D se actualiza a partir de su agente
+                for agente, vehiculo in zip(modelo.carros, carros):
+                    vehiculo.update(agente)
 
                 acumulador -= INTERVALO_SIMULACION
 
