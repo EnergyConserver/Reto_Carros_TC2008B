@@ -93,6 +93,16 @@ class CarroAgente(ap.Agent):
 
                 self.reserva["interseccion"] = (contenido["interseccion"])
                 self.reserva["direccion"] = self.direccion
+            elif performativa == "INFORM":
+                if contenido.get("accion") == "liberar_tarea()":
+                    self.reserva["interseccion"] = None
+                    self.reserva["entro"] = False
+                    self.reserva["solicitada"] = None
+                    self.reserva["direccion"] = None
+                    self.reserva["permiso"] = False
+                    self.decision["movimiento"] = None
+                    self.decision["movimiento_elegido"] = False
+                    self.giro_completado = False
         self.buzon.clear()
 
     def percibir(self):
@@ -801,11 +811,14 @@ class InterseccionAgente(ap.Agent):
                 (self.x, self.z)
             ]
 
-            propietario.reserva["interseccion"] = None
-            propietario.reserva["entro"] = False
-            propietario.reserva["solicitada"] = None
-            propietario.reserva["direccion"] = None
-            propietario.reserva["permiso"] = False
+            self.enviar_mensaje(
+                propietario,
+                "INFORM",
+                {
+                    "accion": "liberar_tarea()",
+                    "interseccion": (self.x, self.z)
+                }
+            )
 
             print(
                 f"Interseccion ({self.x}, {self.z}): "
